@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a reproducible PhoneDrive problem
+body:
+  - type: markdown
+    attributes:
+      value: "Do not include phone serial numbers, private paths, ADB keys, or secret connection URLs."
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: PhoneDrive version, macOS version, CPU architecture, phone model and Android version.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps and observed result
+      description: Include whether USB debugging was authorized and whether Finder finished the transfer.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
