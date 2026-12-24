@@ -16,11 +16,16 @@ BUNDLE_ID = 'org.phonedrive.PhoneDrive'
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--adb', type=Path, help='use this ADB and its sibling NOTICE.txt instead of the pinned download')
 p.add_argument('--dmg', action='store_true')
+p.add_argument('--appstore', action='store_true', help='sandboxed Mac App Store variant in build/appstore: no updater, the app mounts through NetFS')
+p.add_argument('--bundle-id', default=BUNDLE_ID, help='override the bundle identifier (development runs next to the installed app)')
 p.add_argument('--identity', default=os.environ.get('CODE_SIGN_IDENTITY', '-'), help='Developer ID Application identity; default: ad-hoc local signing')
 p.add_argument('--notarize-profile', default=os.environ.get('NOTARYTOOL_PROFILE'), help='existing notarytool keychain profile')
 args = p.parse_args()
 if args.notarize_profile and args.identity == '-':
     p.error('Notarization requires a Developer ID Application identity.')
+if args.appstore and (args.dmg or args.notarize_profile):
+    p.error('The Mac App Store variant is delivered through App Store Connect, not as a notarized DMG.')
+BUNDLE_ID = args.bundle_id
 
 env = os.environ.copy()
 env['GOCACHE'] = str(ROOT / '.cache/go-build')
@@ -66,8 +71,8 @@ architectures = run('/usr/bin/lipo', '-archs', adb, capture=True).stdout.split()
 if not {'arm64', 'x86_64'}.issubset(architectures):
     raise SystemExit('A universal arm64 + x86_64 ADB binary is required.')
 
-build = ROOT / 'build'
-build.mkdir(exist_ok=True)
+build = ROOT / 'build' / 'appstore' if args.appstore else ROOT / 'build'
+build.mkdir(parents=True, exist_ok=True)
 app = build / 'PhoneDrive.app'
 if app.exists():
     shutil.rmtree(app)  # Only the generated bundle, never runtime state or Volumes.
@@ -82,13 +87,18 @@ go = shutil.which('go')
 if not go:
     raise SystemExit('Go is required to build from source. See README.md.')
 
+swift_sources = ['app/Core.swift', 'app/Panels.swift', 'app/PhoneDriveApp.swift']
+if args.appstore:
+    swift_sources += ['-D', 'APPSTORE', '-framework', 'NetFS', 'app/StoreMount.swift']
+else:
+    swift_sources += ['app/Updater.swift', 'app/UpdateWindow.swift']
 print('Building PhoneDrive ' + VERSION + ' for Apple Silicon and Intel…', flush=True)
 for swift_arch, go_arch in [('arm64', 'arm64'), ('x86_64', 'amd64')]:
     run(go, 'build', '-trimpath', '-ldflags=-s -w -X phonedrive/internal/agent.Version=' + VERSION,
         '-o', build / ('backend-' + swift_arch), './cmd/phonedrive', extra_env={'GOOS': 'darwin', 'GOARCH': go_arch, 'CGO_ENABLED': '0'})
     run('/usr/bin/xcrun', 'swiftc', '-swift-version', '5', '-O', '-target', swift_arch + '-apple-macos13.0',
         '-module-cache-path', ROOT / '.cache/swift', '-o', build / ('menubar-' + swift_arch),
-        'app/Core.swift', 'app/Panels.swift', 'app/Updater.swift', 'app/UpdateWindow.swift', 'app/PhoneDriveApp.swift')
+        *swift_sources)
 run('/usr/bin/lipo', '-create', build / 'backend-arm64', build / 'backend-x86_64', '-output', helpers / 'phonedrive')
 run('/usr/bin/lipo', '-create', build / 'menubar-arm64', build / 'menubar-x86_64', '-output', macos / 'PhoneDrive')
 shutil.copyfile(adb, helpers / 'adb')
@@ -96,6 +106,7 @@ shutil.copyfile(adb, helpers / 'adb')
 info = plistlib.loads((ROOT / 'app/Info.plist').read_bytes())
 info['CFBundleShortVersionString'] = VERSION
 info['CFBundleVersion'] = VERSION
+info['CFBundleIdentifier'] = BUNDLE_ID
 (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
 shutil.copyfile(ROOT / 'LICENSE', licenses / 'PhoneDrive-LICENSE.txt')
 shutil.copyfile(ROOT / 'third_party/x-net-LICENSE', licenses / 'x-net-BSD.txt')
@@ -118,20 +129,24 @@ manifest = {'version': VERSION, 'architectures': ['arm64', 'x86_64'], 'minimum_m
             'go_version': run(go, 'version', capture=True).stdout.strip()}
 (resources / 'BuildInfo.json').write_text(json.dumps(manifest, indent=2) + '\n')
 
-def sign(target, identifier=None):
+def sign(target, identifier=None, entitlements=None):
     command = ['/usr/bin/codesign', '--force', '--sign', args.identity, '--options', 'runtime']
     command += ['--timestamp'] if args.identity != '-' else ['--timestamp=none']
     if identifier:
         command += ['--identifier', identifier]
+    if entitlements:
+        command += ['--entitlements', ROOT / entitlements]
     run(*command, target)
 
 for binary in ['adb', 'phonedrive']:
-    sign(helpers / binary, BUNDLE_ID + '.' + binary)
-sign(app)
+    sign(helpers / binary, BUNDLE_ID + '.' + binary, 'app/Helper.entitlements' if args.appstore else None)
+sign(app, entitlements='app/PhoneDrive.entitlements' if args.appstore else None)
 run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
-if run(helpers / 'phonedrive', 'version', capture=True).stdout.strip() != VERSION:
-    raise SystemExit('The bundled backend failed its version smoke check.')
-run(helpers / 'adb', 'version', capture=True)
+# Helpers that inherit a sandbox cannot be started outside the sandboxed app.
+if not args.appstore:
+    if run(helpers / 'phonedrive', 'version', capture=True).stdout.strip() != VERSION:
+        raise SystemExit('The bundled backend failed its version smoke check.')
+    run(helpers / 'adb', 'version', capture=True)
 
 dist = ROOT / 'dist'
 dist.mkdir(exist_ok=True)

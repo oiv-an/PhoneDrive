@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Mac App Store variant: `python3 scripts/build-app.py --appstore` builds a sandboxed app in `build/appstore/` without the GitHub updater. The app mounts the phone through NetFS into its own container; the backend runs with `--external-mount`.
+- Mount ownership checks accept the mount source that macOS reports truncated for long URLs.
+- Privacy policy added: `docs/PRIVACY.md`.
+
 ## 0.3.0 — 2026-12-24
 
 - Transfer progress: a floating panel shows the file being copied, direction, bytes, speed, remaining time, and a summary when the batch finishes.

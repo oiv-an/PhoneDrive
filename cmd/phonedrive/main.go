@@ -35,6 +35,7 @@ func run() error {
 	flags.StringVar(&cfg.StateDir, "state-dir", agent.DefaultStateDir(), "private local service directory")
 	flags.StringVar(&cfg.ADBPath, "adb", "", "path to adb")
 	flags.BoolVar(&cfg.NoMount, "no-mount", false, "serve without mounting (development)")
+	flags.BoolVar(&cfg.ExternalMount, "external-mount", false, "the owning sandboxed app mounts volumes itself (internal)")
 	flags.BoolVar(&cfg.Wireless, "wireless", false, "also expose already paired wireless ADB devices")
 	if err := flags.Parse(args); err != nil {
 		return err

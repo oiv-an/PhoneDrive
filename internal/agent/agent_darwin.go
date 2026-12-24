@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +30,8 @@ var Version = "0.3.0"
 type Config struct {
 	StateDir, ADBPath string
 	NoMount, Wireless bool
+	// ExternalMount: the sandboxed owning app mounts the served URL itself.
+	ExternalMount bool
 }
 type Mount struct {
 	Serial      string `json:"serial"`
@@ -204,6 +207,13 @@ func mounted() map[string]string {
 	}
 	return out
 }
+
+// The kernel keeps at most about 90 bytes of the mount source. A longer URL
+// (the NetFS variant appends the volume name) is reported truncated; the kept
+// part still contains the whole private token.
+func sameSource(source, url string) bool {
+	return source == url || (len(source) >= 88 && strings.HasPrefix(url, source))
+}
 func mountVolume(ctx context.Context, m *Mount) error {
 	if err := os.MkdirAll(m.Path, 0700); err != nil {
 		return err
@@ -217,7 +227,7 @@ func mountVolume(ctx context.Context, m *Mount) error {
 }
 func unmountVolume(m *Mount) {
 	source, ok := mounted()[m.Path]
-	if !ok || source != m.URL {
+	if !ok || !sameSource(source, m.URL) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -399,9 +409,14 @@ func Run(ctx context.Context, cfg Config) error {
 					}
 				}
 				keys[id] = key
-				m.URL = "http://" + listener.Addr().String() + "/" + key + "/"
+				prefix := "/" + key
+				if cfg.ExternalMount {
+					// NetFS names the volume after the last URL path segment.
+					prefix += "/" + name
+				}
+				m.URL = (&url.URL{Scheme: "http", Host: listener.Addr().String(), Path: prefix + "/"}).String()
 				s := &drive.ADBStorage{Client: client, Serial: d.Serial, Root: root}
-				handler := drive.NewHandler(s, filepath.Join(cfg.StateDir, "properties", id+".json"), "/"+key, listener.Addr().String())
+				handler := drive.NewHandler(s, filepath.Join(cfg.StateDir, "properties", id+".json"), prefix, listener.Addr().String())
 				handler.FS.Label = name
 				routes.add(key, handler)
 				mounts[id] = m
@@ -421,7 +436,7 @@ func Run(ctx context.Context, cfg Config) error {
 				m.Status = "serving"
 				continue
 			}
-			if source, ok := live[m.Path]; ok && source == m.URL {
+			if source, ok := live[m.Path]; ok && sameSource(source, m.URL) {
 				m.seenMount = true
 				m.Status = "mounted"
 				m.Error = ""
@@ -429,6 +444,16 @@ func Run(ctx context.Context, cfg Config) error {
 			}
 			if m.seenMount {
 				m.Status = "ejected"
+				continue
+			}
+			if cfg.ExternalMount {
+				// App Sandbox forbids mount_webdav; the app mounts through NetFS.
+				if e := os.MkdirAll(m.Path, 0700); e != nil {
+					m.Status = "mount_failed"
+					m.Error = e.Error()
+				} else {
+					m.Status = "awaiting_mount"
+				}
 				continue
 			}
 			if time.Now().Before(m.nextAttempt) {

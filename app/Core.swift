@@ -52,9 +52,11 @@ struct DriveMount: Decodable {
     let model: String
     let mountPath: String
     let status: String
+    let url: String?
     enum CodingKeys: String, CodingKey {
         case model, status
         case mountPath = "mount_path"
+        case url = "mount_url"
     }
 }
 

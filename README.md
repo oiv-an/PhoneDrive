@@ -49,7 +49,7 @@ This is **not** root access. Private app data, protected system files, other And
 
 ## Privacy and behavior
 
-Files travel only between this Mac and the phone. PhoneDrive's WebDAV server binds only to IPv4 loopback, uses a random private path for each volume, and rejects browser Origin requests. No telemetry or account system is included. The only network request the app makes is the update check to the GitHub API. It shares the local ADB server with other Android tools and never intentionally shuts that server down.
+Files travel only between this Mac and the phone. PhoneDrive's WebDAV server binds only to IPv4 loopback, uses a random private path for each volume, and rejects browser Origin requests. No telemetry or account system is included. The only network request the app makes is the update check to the GitHub API. It shares the local ADB server with other Android tools and never intentionally shuts that server down. See the [privacy policy](docs/PRIVACY.md).
 
 Local settings, private connection addresses, mount ownership records, transfer status, and logs live in `~/Library/Application Support/PhoneDrive/`. Do not upload that directory, ADB keys, or raw diagnostic logs to public issues. The local connection URL is a capability secret, not a replacement for protecting your macOS user account.
 

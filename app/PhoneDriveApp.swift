@@ -1,6 +1,13 @@
 import AppKit
 import ServiceManagement
 
+// The Mac App Store build is sandboxed: it mounts volumes itself and is updated by the App Store.
+#if APPSTORE
+let extraBackendArguments = ["--external-mount"]
+#else
+let extraBackendArguments: [String] = []
+#endif
+
 final class SystemLoginService: LoginService {
     var status: LoginStatus {
         switch SMAppService.mainApp.status {
@@ -47,7 +54,7 @@ final class SystemLoginService: LoginService {
             let child = Process()
             child.executableURL = helpers.appendingPathComponent("phonedrive")
             child.arguments = ["run", "--state-dir", stateDirectory.path, "--adb", helpers.appendingPathComponent("adb").path,
-                               "--parent-pid", String(ProcessInfo.processInfo.processIdentifier)]
+                               "--parent-pid", String(ProcessInfo.processInfo.processIdentifier)] + extraBackendArguments
             child.standardInput = FileHandle.nullDevice
             child.standardOutput = log
             child.standardError = log
@@ -113,6 +120,9 @@ final class SystemLoginService: LoginService {
     private var knownMounts: Set<String> = []
     private var iconBusy = false
     private lazy var hud = HUDController()
+    #if APPSTORE
+    private let storeMounter = StoreMounter()
+    #endif
     private var isTerminating = false
     private var settingsWindow: NSWindow?
     private var loginCheckbox: NSButton?
@@ -152,11 +162,14 @@ final class SystemLoginService: LoginService {
         statusItem.button?.target = self
         statusItem.button?.action = #selector(statusItemClicked)
         statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        login.configureFirstLaunch()
+        // Development builds run next to the installed app must not register a second login item.
+        if ProcessInfo.processInfo.environment["PHONEDRIVE_SKIP_LOGIN_SETUP"] == nil { login.configureFirstLaunch() }
         supervisor.onChange = { [weak self] in self?.refresh() }
         supervisor.start()
+        #if !APPSTORE
         Updater.shared.isBusy = { [weak self] in !(self?.transfers?.active.isEmpty ?? true) }
         Updater.shared.start()
+        #endif
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
@@ -211,6 +224,11 @@ final class SystemLoginService: LoginService {
 
     private func refresh() {
         state = DriveState.read(at: support.appendingPathComponent("status.json"), expectedPID: supervisor.process?.processIdentifier)
+        #if APPSTORE
+        for mount in state?.mounts ?? [] where mount.status == "awaiting_mount" {
+            if let url = mount.url { storeMounter.mount(url: url, at: mount.mountPath) }
+        }
+        #endif
         let volumes = state?.availableMounts ?? []
         let current = Set(volumes.map(\.mountPath))
         if let fresh = volumes.first(where: { !knownMounts.contains($0.mountPath) }) {
@@ -305,11 +323,13 @@ final class SystemLoginService: LoginService {
         }
         item(text("Подключить заново", "Reconnect phone"), #selector(reconnect), in: menu)
         item(text("Настройки…", "Settings…"), #selector(showSettings), in: menu)
+        #if !APPSTORE
         if let update = Updater.shared.available {
             item(text("Обновить до ", "Update to ") + update.version + "…", #selector(checkUpdates), in: menu)
         } else {
             item(text("Проверить обновления…", "Check for Updates…"), #selector(checkUpdates), in: menu)
         }
+        #endif
         menu.addItem(.separator())
         item(text("Как подключить телефон…", "How to connect a phone…"), #selector(showHelp), in: menu)
         item(text("О программе PhoneDrive", "About PhoneDrive"), #selector(showAbout), in: menu)
@@ -324,7 +344,9 @@ final class SystemLoginService: LoginService {
         NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true))
     }
     @objc private func reconnect() { supervisor.restart() }
+    #if !APPSTORE
     @objc private func checkUpdates() { Updater.shared.openOrCheck() }
+    #endif
     @objc private func showSettings() {
         if settingsWindow == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 330),
