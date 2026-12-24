@@ -1,6 +1,6 @@
 # Third-party components
 
-Original PhoneDrive code is MIT licensed. The project is an independent implementation and does not include MacDroid code or branding.
+Original PhoneDrive code is under the PolyForm Noncommercial License 1.0.0 from version 0.3.0 (0.2.0 and earlier: MIT); see `../LICENSE`. The project is an independent implementation and does not include MacDroid code or branding.
 
 - `golang.org/x/net/webdav`: pinned in `go.mod` / `go.sum`, BSD-3-Clause. License in `x-net-LICENSE`.
 - Go runtime and standard library: BSD-3-Clause. The builder copies the toolchain's full license into the app.

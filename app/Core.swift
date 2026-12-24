@@ -75,6 +75,38 @@ struct DriveState: Decodable {
     }
 }
 
+struct TransferItem: Decodable {
+    let id: Int64
+    let name: String
+    let path: String
+    let volume: String
+    let upload: Bool
+    let done: Int64
+    let total: Int64
+}
+
+/// Written by the backend while files are streaming to or from the phone.
+struct TransferState: Decodable {
+    let pid: Int32
+    let active: [TransferItem]
+    let filesDone: Int
+    let filesFailed: Int
+    let bytesDone: Int64
+    enum CodingKeys: String, CodingKey {
+        case pid, active
+        case filesDone = "files_done"
+        case filesFailed = "files_failed"
+        case bytesDone = "bytes_done"
+    }
+
+    static func read(at url: URL, expectedPID: Int32?) -> TransferState? {
+        guard let data = try? Data(contentsOf: url),
+              let state = try? JSONDecoder().decode(TransferState.self, from: data),
+              state.pid == expectedPID else { return nil }
+        return state
+    }
+}
+
 func text(_ ru: String, _ en: String) -> String {
     Locale.preferredLanguages.first?.hasPrefix("ru") == true ? ru : en
 }

@@ -14,8 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/net/webdav"
 	"phonedrive/internal/adb"
+
+	"golang.org/x/net/webdav"
 )
 
 const tempPrefix = ".phonedrive-upload-"
@@ -40,6 +41,8 @@ func opFrom(ctx context.Context) *operation { o, _ := ctx.Value(requestKey{}).(*
 type FS struct {
 	Storage Storage
 	Props   *Properties
+	// Label is the volume name shown next to transfers in the user interface.
+	Label string
 	// Only currently active uploads are hidden. A leftover from a disconnected
 	// transfer stays visible, so users can recover or remove it themselves.
 	mu     sync.Mutex
@@ -134,7 +137,8 @@ func (f *FS) OpenFile(ctx context.Context, name string, flag int, perm os.FileMo
 	if statErr == nil && flag&os.O_EXCL != 0 && flag&os.O_CREATE != 0 {
 		return nil, fs.ErrExist
 	}
-	file := &File{fs: f, ctx: ctx, name: n, info: info}
+	display, _ := cleanName(name)
+	file := &File{fs: f, ctx: ctx, name: n, info: info, display: display}
 	if !writable {
 		return file, nil
 	}
@@ -156,6 +160,12 @@ func (f *FS) OpenFile(ctx context.Context, name string, flag int, perm os.FileMo
 	file.info = adb.Info{FileName: path.Base(n), Bits: 0666, Modified: time.Now()}
 	file.temp = path.Join(path.Dir(n), tempPrefix+randomID())
 	f.mark(file.temp, true)
+	total := int64(-1)
+	if o := opFrom(ctx); o != nil && o.body != nil {
+		total = o.body.expected
+	}
+	file.transfer = Transfers.Begin(f.Label, display, true, total)
+	file.tracked = true
 	reader, writer := io.Pipe()
 	file.writer = writer
 	file.result = make(chan error, 1)
@@ -171,6 +181,10 @@ type File struct {
 	fs         *FS
 	ctx        context.Context
 	name, temp string
+	display    string
+	transfer   int64
+	tracked    bool
+	readFailed bool
 	info       fs.FileInfo
 	pos        int64
 	reader     io.ReadCloser
@@ -256,6 +270,13 @@ func (f *File) Read(p []byte) (int, error) {
 	n, err := f.reader.Read(p)
 	f.pos += int64(n)
 	f.readerPos += int64(n)
+	if n > 0 {
+		if !f.tracked {
+			f.tracked = true
+			f.transfer = Transfers.Begin(f.fs.Label, f.display, false, f.info.Size())
+		}
+		Transfers.Progress(f.transfer, f.pos)
+	}
 	if err == io.EOF && f.pos < f.info.Size() {
 		err = io.ErrUnexpectedEOF
 	}
@@ -265,6 +286,7 @@ func (f *File) Read(p []byte) (int, error) {
 	return n, err
 }
 func (f *File) recordReadError(err error) {
+	f.readFailed = true
 	if o := opFrom(f.ctx); o != nil {
 		o.err = err
 	}
@@ -296,6 +318,7 @@ func (f *File) Write(p []byte) (int, error) {
 	}
 	n, err := f.writer.Write(p)
 	f.pos += int64(n)
+	Transfers.Progress(f.transfer, f.pos)
 	if err != nil {
 		f.writeErr = err
 	}
@@ -310,6 +333,7 @@ func (f *File) Close() error {
 		f.reader.Close()
 	}
 	if f.writer == nil {
+		Transfers.End(f.transfer, !f.readFailed, f.info != nil && f.pos >= f.info.Size())
 		return nil
 	}
 	err := f.writeErr
@@ -341,5 +365,6 @@ func (f *File) Close() error {
 		cancel()
 	}
 	f.fs.mark(f.temp, false)
+	Transfers.End(f.transfer, err == nil, true)
 	return err
 }

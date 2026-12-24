@@ -16,3 +16,5 @@ __pycache__/
 .env.*
 !.env.example
 /release-private/
+/CURRENT_TASK.md
+/.vscode/

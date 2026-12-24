@@ -2,7 +2,7 @@
 
 ## First public repository
 
-The source tree is prepared for a public repository named `PhoneDrive`. Suggested description: **Android shared storage in macOS Finder. Open-source USB file transfer with a small menu bar app.** Suggested topics: `macos`, `android`, `finder`, `adb`, `webdav`, `swift`, `golang`.
+The source tree is prepared for a public repository named `PhoneDrive`. Suggested description: **Android shared storage in macOS Finder. Source-available USB file transfer with a small menu bar app, free for noncommercial use.** Suggested topics: `macos`, `android`, `finder`, `adb`, `webdav`, `swift`, `golang`.
 
 1. Run `make test check audit` and `make dmg source`.
 2. Review the source-only archive in `dist/`. The runtime state, private connection URLs, phone serial numbers, test outputs, caches, and app binaries must not enter Git history.

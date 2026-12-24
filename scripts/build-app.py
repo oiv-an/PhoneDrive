@@ -88,7 +88,7 @@ for swift_arch, go_arch in [('arm64', 'arm64'), ('x86_64', 'amd64')]:
         '-o', build / ('backend-' + swift_arch), './cmd/phonedrive', extra_env={'GOOS': 'darwin', 'GOARCH': go_arch, 'CGO_ENABLED': '0'})
     run('/usr/bin/xcrun', 'swiftc', '-swift-version', '5', '-O', '-target', swift_arch + '-apple-macos13.0',
         '-module-cache-path', ROOT / '.cache/swift', '-o', build / ('menubar-' + swift_arch),
-        'app/Core.swift', 'app/PhoneDriveApp.swift')
+        'app/Core.swift', 'app/Panels.swift', 'app/Updater.swift', 'app/UpdateWindow.swift', 'app/PhoneDriveApp.swift')
 run('/usr/bin/lipo', '-create', build / 'backend-arm64', build / 'backend-x86_64', '-output', helpers / 'phonedrive')
 run('/usr/bin/lipo', '-create', build / 'menubar-arm64', build / 'menubar-x86_64', '-output', macos / 'PhoneDrive')
 shutil.copyfile(adb, helpers / 'adb')
@@ -97,7 +97,7 @@ info = plistlib.loads((ROOT / 'app/Info.plist').read_bytes())
 info['CFBundleShortVersionString'] = VERSION
 info['CFBundleVersion'] = VERSION
 (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
-shutil.copyfile(ROOT / 'LICENSE', licenses / 'PhoneDrive-MIT.txt')
+shutil.copyfile(ROOT / 'LICENSE', licenses / 'PhoneDrive-LICENSE.txt')
 shutil.copyfile(ROOT / 'third_party/x-net-LICENSE', licenses / 'x-net-BSD.txt')
 shutil.copyfile(notice, licenses / 'ADB-NOTICE.txt')
 goroot = Path(run(go, 'env', 'GOROOT', capture=True).stdout.strip())
@@ -171,4 +171,10 @@ if args.dmg:
     (dist / (dmg.name + '.sha256')).write_text(digest(dmg) + '  ' + dmg.name + '\n')
     shutil.rmtree(stage)
     print('Installer: ' + str(dmg))
+    # The in-app updater downloads this archive from the GitHub release.
+    update = dist / ('PhoneDrive-' + VERSION + '-universal.zip')
+    update.unlink(missing_ok=True)
+    run('/usr/bin/ditto', '-c', '-k', '--keepParent', app, update)
+    (dist / (update.name + '.sha256')).write_text(digest(update) + '  ' + update.name + '\n')
+    print('Update archive: ' + str(update))
 print('Application: ' + str(app))

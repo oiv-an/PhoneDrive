@@ -20,6 +20,12 @@ COPY stages a tree before committing it. MOVE avoids pre-deleting the destinatio
 
 Path confinement rejects traversal, NULs, and symlink ancestors. Permission failures remain errors. Properties are stored locally per volume. The listener accepts its exact Host and private URL prefix, rejects browser Origin headers, limits metadata bodies, and rejects infinite-depth PROPFIND. The URL is a local capability; another process running as the same macOS user may be able to obtain it.
 
+## Transfer progress and updates
+
+The backend keeps an in-memory tracker of streaming files and writes `transfers.json` to the state directory when it changes, at most every 400 ms. The macOS WebDAV client fetches one file with several range requests; they are merged into one transfer and a download is counted once, when it has been read to the end. Finder metadata files are not shown. The app polls this file to draw the progress panel and the menu bar percentage.
+
+The GitHub build updates itself from GitHub Releases: it downloads `PhoneDrive-<version>-universal.zip`, checks the bundle identifier, the version, and that the code signature belongs to the publisher Developer ID team, quits normally so the phone is unmounted, and a detached script replaces the bundle and reopens it. An update never starts while a transfer is active. A Mac App Store build must be compiled without this updater.
+
 ## Mount lifecycle
 
 Only already-authorized USB devices are exposed by default. Stable endpoint secrets and the listener port survive restarts. Mount ownership is checked against both the mount point and exact source URL before cleanup. Manual ejection persists until reconnect or a backend restart. Transport IDs distinguish rapid reconnects and wake events. Eligible removable SD roots are discovered when a device is first connected.

@@ -101,12 +101,18 @@ final class SystemLoginService: LoginService {
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
+    private let statusMenu = NSMenu()
     private let login = LoginController(service: SystemLoginService(), preferences: .standard)
     private let support = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/PhoneDrive", isDirectory: true)
     private lazy var supervisor = ServiceSupervisor(stateDirectory: support)
     private var timer: Timer?
+    private var transferTimer: Timer?
     private var state: DriveState?
+    private var transfers: TransferState?
+    private var knownMounts: Set<String> = []
+    private var iconBusy = false
+    private lazy var hud = HUDController()
     private var isTerminating = false
     private var settingsWindow: NSWindow?
     private var loginCheckbox: NSButton?
@@ -134,20 +140,45 @@ final class SystemLoginService: LoginService {
         applicationItem.submenu = applicationMenu
         mainMenu.addItem(applicationItem)
         NSApp.mainMenu = mainMenu
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = NSImage(systemSymbolName: "iphone", accessibilityDescription: "PhoneDrive")
         statusItem.button?.image?.isTemplate = true
+        statusItem.button?.imagePosition = .imageLeading
+        statusItem.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         statusItem.button?.setAccessibilityLabel("PhoneDrive")
-        let menu = NSMenu()
-        menu.delegate = self
-        statusItem.menu = menu
+        // A plain click opens the phone in Finder; the menu is on right click,
+        // Control-click, or whenever there is not exactly one phone volume to open.
+        statusMenu.delegate = self
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(statusItemClicked)
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         login.configureFirstLaunch()
         supervisor.onChange = { [weak self] in self?.refresh() }
         supervisor.start()
+        Updater.shared.isBusy = { [weak self] in !(self?.transfers?.active.isEmpty ?? true) }
+        Updater.shared.start()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
+        transferTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshTransfers() }
+        }
         refresh()
+    }
+
+    private func refreshTransfers() {
+        transfers = TransferState.read(at: support.appendingPathComponent("transfers.json"),
+                                       expectedPID: supervisor.process?.processIdentifier)
+        let title = hud.update(transfers)
+        let busy = !(transfers?.active.isEmpty ?? true)
+        if busy != iconBusy {
+            iconBusy = busy
+            statusItem.button?.image = NSImage(systemSymbolName: busy ? "arrow.up.arrow.down" : "iphone",
+                                               accessibilityDescription: "PhoneDrive")
+            statusItem.button?.image?.isTemplate = true
+        }
+        let shown = title.map { " " + $0 } ?? ""
+        if statusItem.button?.title != shown { statusItem.button?.title = shown }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -180,6 +211,13 @@ final class SystemLoginService: LoginService {
 
     private func refresh() {
         state = DriveState.read(at: support.appendingPathComponent("status.json"), expectedPID: supervisor.process?.processIdentifier)
+        let volumes = state?.availableMounts ?? []
+        let current = Set(volumes.map(\.mountPath))
+        if let fresh = volumes.first(where: { !knownMounts.contains($0.mountPath) }) {
+            hud.showConnected(name: fresh.model, path: fresh.mountPath)
+        }
+        for gone in knownMounts.subtracting(current) { hud.hideConnected(path: gone) }
+        knownMounts = current
         statusItem?.button?.toolTip = "PhoneDrive — " + summary()
         loginCheckbox?.state = login.status == .enabled ? .on : (login.status == .requiresApproval ? .mixed : .off)
         connectionLabel?.stringValue = summary()
@@ -220,12 +258,41 @@ final class SystemLoginService: LoginService {
         return entry
     }
 
+    @objc private func statusItemClicked() {
+        let event = NSApp.currentEvent
+        let wantsMenu = event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true
+        refresh()
+        let volumes = state?.availableMounts ?? []
+        if !wantsMenu, volumes.count == 1 {
+            NSWorkspace.shared.open(URL(fileURLWithPath: volumes[0].mountPath, isDirectory: true))
+            return
+        }
+        // Attach the menu only for this click, so the next plain click reaches the action again.
+        statusItem.menu = statusMenu
+        statusItem.button?.performClick(nil)
+        statusItem.menu = nil
+    }
+
     func menuWillOpen(_ menu: NSMenu) {
-        guard menu === statusItem.menu else { return }
+        guard menu === statusMenu else { return }
         refresh()
         menu.removeAllItems()
         item("PhoneDrive", in: menu)
         item(summary(), in: menu)
+        if let transfers, !transfers.active.isEmpty || transfers.filesDone > 0 || transfers.filesFailed > 0 {
+            menu.addItem(.separator())
+            for transfer in transfers.active.prefix(6) {
+                var line = (transfer.upload ? "↑ " : "↓ ") + transfer.name + " — " + formatBytes(transfer.done)
+                if transfer.total > 0 {
+                    line += " / " + formatBytes(transfer.total) + " (\(Int(Double(transfer.done) / Double(transfer.total) * 100))%)"
+                }
+                item(line, in: menu)
+            }
+            if transfers.active.count > 6 { item("+\(transfers.active.count - 6)", in: menu) }
+            var done = text("Скопировано файлов: ", "Files copied: ") + "\(transfers.filesDone) · " + formatBytes(transfers.bytesDone)
+            if transfers.filesFailed > 0 { done += " · " + text("ошибок: ", "failed: ") + "\(transfers.filesFailed)" }
+            item(done, in: menu)
+        }
         menu.addItem(.separator())
         let volumes = state?.availableMounts ?? []
         if volumes.isEmpty {
@@ -238,9 +305,15 @@ final class SystemLoginService: LoginService {
         }
         item(text("Подключить заново", "Reconnect phone"), #selector(reconnect), in: menu)
         item(text("Настройки…", "Settings…"), #selector(showSettings), in: menu)
+        if let update = Updater.shared.available {
+            item(text("Обновить до ", "Update to ") + update.version + "…", #selector(checkUpdates), in: menu)
+        } else {
+            item(text("Проверить обновления…", "Check for Updates…"), #selector(checkUpdates), in: menu)
+        }
         menu.addItem(.separator())
         item(text("Как подключить телефон…", "How to connect a phone…"), #selector(showHelp), in: menu)
         item(text("О программе PhoneDrive", "About PhoneDrive"), #selector(showAbout), in: menu)
+        item(text("Telegram-канал автора", "Author's Telegram channel"), #selector(openChannel), in: menu)
         menu.addItem(.separator())
         item(text("Завершить PhoneDrive", "Quit PhoneDrive"), #selector(quit), in: menu)
     }
@@ -251,6 +324,7 @@ final class SystemLoginService: LoginService {
         NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true))
     }
     @objc private func reconnect() { supervisor.restart() }
+    @objc private func checkUpdates() { Updater.shared.openOrCheck() }
     @objc private func showSettings() {
         if settingsWindow == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 330),
@@ -327,9 +401,24 @@ final class SystemLoginService: LoginService {
     @objc private func showAbout() {
         NSApp.activate(ignoringOtherApps: true)
         NSApp.orderFrontStandardAboutPanel(options: [
-            .credits: NSAttributedString(string: text("Android в Finder. Без облака и подписки.\nОткрытый исходный код · MIT", "Android in Finder. No cloud or subscription.\nOpen source · MIT"))
+            .credits: aboutCredits()
         ])
     }
+    private static let channelURL = URL(string: "https://t.me/olyanskiy_tech")!
+    private func aboutCredits() -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        let base: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor,
+                                                   .paragraphStyle: paragraph]
+        let credits = NSMutableAttributedString(
+            string: text("Android в Finder. Без облака и подписки.\nБесплатно для некоммерческого использования.\n",
+                         "Android in Finder. No cloud or subscription.\nFree for noncommercial use.\n"), attributes: base)
+        var link = base
+        link[.link] = Self.channelURL
+        credits.append(NSAttributedString(string: text("Telegram-канал автора", "Author's Telegram channel"), attributes: link))
+        return credits
+    }
+    @objc private func openChannel() { NSWorkspace.shared.open(Self.channelURL) }
     @objc private func quit() { NSApp.terminate(nil) }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -337,6 +426,7 @@ final class SystemLoginService: LoginService {
         if !isTerminating {
             isTerminating = true
             timer?.invalidate()
+            transferTimer?.invalidate()
             supervisor.stop(permanently: true) { NSApp.reply(toApplicationShouldTerminate: true) }
         }
         return .terminateLater

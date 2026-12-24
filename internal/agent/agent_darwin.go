@@ -24,7 +24,7 @@ import (
 	"phonedrive/internal/drive"
 )
 
-var Version = "0.2.0"
+var Version = "0.3.0"
 
 type Config struct {
 	StateDir, ADBPath string
@@ -146,6 +146,25 @@ func saveState(dir string, s State) {
 	}
 	if err != nil {
 		log.Printf("status: %v", err)
+	}
+}
+
+// The app polls this file to show which files are being copied.
+func saveTransfers(dir string, snapshot drive.TransferSnapshot) {
+	b, err := json.Marshal(struct {
+		PID     int       `json:"pid"`
+		Updated time.Time `json:"updated"`
+		drive.TransferSnapshot
+	}{os.Getpid(), time.Now(), snapshot})
+	if err != nil {
+		return
+	}
+	p := filepath.Join(dir, "transfers.json")
+	if err = os.WriteFile(p+".tmp", b, 0600); err == nil {
+		err = os.Rename(p+".tmp", p)
+	}
+	if err != nil {
+		log.Printf("transfers: %v", err)
 	}
 }
 func startADB(ctx context.Context, p string) error {
@@ -382,7 +401,9 @@ func Run(ctx context.Context, cfg Config) error {
 				keys[id] = key
 				m.URL = "http://" + listener.Addr().String() + "/" + key + "/"
 				s := &drive.ADBStorage{Client: client, Serial: d.Serial, Root: root}
-				routes.add(key, drive.NewHandler(s, filepath.Join(cfg.StateDir, "properties", id+".json"), "/"+key, listener.Addr().String()))
+				handler := drive.NewHandler(s, filepath.Join(cfg.StateDir, "properties", id+".json"), "/"+key, listener.Addr().String())
+				handler.FS.Label = name
+				routes.add(key, handler)
 				mounts[id] = m
 			}
 		}
@@ -448,6 +469,22 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		saveState(cfg.StateDir, state)
 	}
+	go func() {
+		ticker := time.NewTicker(400 * time.Millisecond)
+		defer ticker.Stop()
+		last, written := uint64(0), false
+		for {
+			if seq := drive.Transfers.Seq(); seq != last || !written {
+				last, written = seq, true
+				saveTransfers(cfg.StateDir, drive.Transfers.Snapshot())
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 	poll()
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 — 2026-12-24
+
+- Transfer progress: a floating panel shows the file being copied, direction, bytes, speed, remaining time, and a summary when the batch finishes.
+- The menu bar icon switches to a transfer symbol with a percentage while files are copied; the menu lists active transfers and the batch total.
+- "Android connected" panel with an Open folder button when a phone is mounted.
+- Clicking the menu bar icon opens the phone in Finder when one phone volume is mounted; right click or Control-click shows the menu.
+- Automatic updates from GitHub Releases: release notes window, download, signature check against the publisher's Developer ID team, in-place replacement and restart. Never starts while files are being copied.
+- The build produces a `PhoneDrive-<version>-universal.zip` update archive next to the DMG.
+- Release builds are signed with the publisher Developer ID.
+- Link to the author's Telegram channel in the menu and the About panel.
+- License changed from MIT to PolyForm Noncommercial 1.0.0: free for personal and noncommercial use; commercial use requires a license from the author. Versions up to 0.2.0 remain MIT.
+
 ## 0.2.0 — 2026-09-13
 
 - Native menu bar application with no main window or Dock icon.
